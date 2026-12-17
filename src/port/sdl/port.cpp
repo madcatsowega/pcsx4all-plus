@@ -13,6 +13,7 @@
 #include "plugin_lib.h"
 #include "perfmon.h"
 #include "aux/pcsx_aux.h"
+#include <rs97_resume.h>
 #include <SDL.h>
 #include <SDL_image.h>
 
@@ -487,6 +488,11 @@ int state_save(int slot)
 	return SaveState(savename);
 }
 
+static void rs97_get_resume_state_path(char *buf, size_t bufsz)
+{
+	snprintf(buf, bufsz, "%s/%s.rs97resume.sav", sstatesdir, CdromId[0] ? CdromId : "default");
+}
+
 static struct {
 	int key;
 	int bit;
@@ -583,6 +589,41 @@ void pad_update(void)
 	}
 
 	// SELECT+START for menu
+	if (rs97_resume_consume_snapshot_req()) {
+		char rpath[512];
+		sioSyncMcds();
+		emu_running = false;
+#ifdef RS97
+		pcsx_aux_flush();
+#endif
+		rs97_get_resume_state_path(rpath, sizeof(rpath));
+		SaveState(rpath);
+		sync();
+		exit(0);
+	}
+	{
+		int rs_load = 0, rs_slot = 0;
+		if (rs97_resume_consume_state_cmd(&rs_load, &rs_slot)) {
+			char tmsg[48];
+			sioSyncMcds();
+#ifdef RS97
+			pcsx_aux_flush();
+#endif
+			if (rs_load) {
+				if (state_load(rs_slot) == 0)
+					snprintf(tmsg, sizeof(tmsg), "PS1 Loaded Slot %d", rs_slot);
+				else
+					snprintf(tmsg, sizeof(tmsg), "PS1 Slot %d Empty", rs_slot);
+			} else {
+				if (state_save(rs_slot) == 0)
+					snprintf(tmsg, sizeof(tmsg), "PS1 Saved Slot %d", rs_slot);
+				else
+					snprintf(tmsg, sizeof(tmsg), "PS1 Save Failed");
+			}
+			rs97_toast(tmsg);
+		}
+	}
+
 	if ((keys[SDLK_ESCAPE] && keys[SDLK_RETURN] && !keys[SDLK_LALT])|| keys[SDLK_END]) {
 		//Sync and close any memcard files opened for writing
 		//TODO: Disallow entering menu until they are synced/closed
@@ -1165,6 +1206,7 @@ int main (int argc, char **argv)
 
 	//NOTE: spu_pcsxrearmed will handle audio initialization
 	SDL_Init(SDL_INIT_VIDEO | SDL_INIT_JOYSTICK | SDL_INIT_NOPARACHUTE);
+	rs97_resume_init();
 
 #ifdef __mips__
 	{
@@ -1259,6 +1301,13 @@ int main (int argc, char **argv)
 	}
 
 	if ((cdrfilename[0] != '\0') || (filename[0] != '\0') || (Config.HLE == 0)) {
+		if (rs97_resume_is_auto_resume()) {
+			char rpath[512];
+			rs97_get_resume_state_path(rpath, sizeof(rpath));
+			if (FileExists(rpath) && LoadState(rpath) == 0) {
+				rs97_toast("Resumed PS1 Snapshot");
+			}
+		}
 		psxCpu->Execute();
 	}
 
